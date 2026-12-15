@@ -7,6 +7,8 @@ build/
 release/
 *.apk
 *.so
+# 例外：内置到 assets 的 tgb 客户端库需要随源码提交
+!app/src/main/assets/tgb/**/*.so
 .externalNativeBuild
 .cxx
 *.zip
