@@ -1,0 +1,28 @@
+// ===== 合入 termux-app/app/build.gradle（Groovy DSL）=====
+// 位置：android { ... } 内
+android {
+    // ... 原有配置保持不动 ...
+
+    sourceSets {
+        main {
+            // cargo-ndk -o 的输出目录，内含 arm64-v8a/libbridge.so
+            jniLibs.srcDirs += ['src/main/jniLibs']
+        }
+    }
+    // 建议 minSdkVersion >= 24（libEGL.so / libGLESv3.so 可用性）。
+    // termux-app master 已改为 minSdk 21，如保留 21，低端机上 ES3 上下文可能失败，
+    // Rust 侧已做 ES3→ES2 回落（egl.rs::init）。
+}
+
+// 可选：assemble 前自动构建 Rust 桥
+// tasks.register('buildRustBridge', Exec) {
+//     workingDir rootProject.rootDir
+//     commandLine 'bash', 'tools/build-rust.sh',
+//                 "${rootProject.projectDir}/app/src/main/jniLibs"
+// }
+// preBuild.dependsOn 'buildRustBridge'
+
+// ===== 同时把以下两个 Java 文件放进 app/src/main/java/com/termux/bridge/ =====
+//   BridgeNative.java  (JNI 声明 + System.loadLibrary)
+//   BridgeHost.java    (SurfaceView + 生命周期)
+// 并在 TermuxActivity 加三行，见 docs/03-termux-integration.md

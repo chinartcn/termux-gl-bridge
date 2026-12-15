@@ -1,0 +1,10 @@
+prefix=@PREFIX@
+exec_prefix=${prefix}
+libdir=${exec_prefix}/lib
+includedir=${prefix}/include
+
+Name: tgb
+Description: Termux GL Bridge client SDK (C ABI)
+Version: 0.1.0
+Libs: -L${libdir} -ltgb_client
+Cflags: -I${includedir}
