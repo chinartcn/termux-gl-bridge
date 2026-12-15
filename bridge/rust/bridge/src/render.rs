@@ -1,9 +1,11 @@
 //! 渲染线程：EGL 上下文 + GL 函数表 + 命令分派 + 呈现。
 //! 注册、CALL_EXT、BATCH、gl* 全部发生在本线程（eglMakeCurrent 的 TLS 亲和要求）。
 
-use std::ffi::c_char;
+use std::ffi::c_void;
 use std::os::unix::io::RawFd;
 use std::sync::atomic::Ordering;
+
+use glow::HasContext;
 
 use crate::{egl::EglCtx, gl_api, protocol, socket, NativeWindowGuard};
 use crate::socket::BridgeSocket;
@@ -15,31 +17,54 @@ use protocol::{
 };
 
 const GL_COLOR_BUFFER_BIT: u32 = 0x0000_4000;
-const GL_EXTENSIONS: u32 = 0x1F03;
-const GL_VERSION: u32 = 0x1F02;
 
 struct Bridge {
     egl: EglCtx,
     resolver: gl_api::Resolver,
     api: gl_api::GlApi,
     reg: gl_api::ExtRegistry,
+    /// glow 只做启动探测/诊断，不参与热路径分派。
+    gl: glow::Context,
     gl_version: u32,
+    extensions: String,
 }
 
 impl Bridge {
     fn new(sock: &BridgeSocket, win: NativeWindowGuard) -> anyhow::Result<Self> {
         let win_ptr = win.ptr;
         let egl = EglCtx::init(win_ptr, win)?;          // ★ eglMakeCurrent 在本线程
-        let resolver = gl_api::Resolver::new()?;        // eglGetProcAddress 从 libEGL.so
-        let api = gl_api::build_api(&resolver);         // A：静态段批量解析
-        let reg = gl_api::ExtRegistry::default();       // B：动态段常驻，不随连接销毁
-        let gl_version = query_gl_version(&resolver);
+
+        // glow 与 GlApi 共用 EglCtx 的 libEGL 实例：同一个 get_proc_address 来源，
+        // 两边看到的函数地址完全一致，GL_TABLE_REV 校验照旧有效。
+        let resolver = gl_api::Resolver::new(egl.lib());
+        let api = gl_api::build_api(&resolver);          // A：静态段，解析失败仍 push(None)
+        let reg = gl_api::ExtRegistry::default();        // B：动态段常驻，不随连接销毁
+
+        // 探测只发生在启动时；热路径仍走 api.tables 里的裸函数指针。
+        let gl = unsafe {
+            glow::Context::from_loader_function(|s| {
+                resolver.raw(s).map(|f| f as *const c_void).unwrap_or(std::ptr::null())
+            })
+        };
+        let ver = gl.version();
+        let gl_version = ((ver.major as u32) << 16) | (ver.minor as u32);
+        let exts = gl.supported_extensions();
+        let has_vao = exts.contains("GL_OES_vertex_array_object");
+        let extensions = exts.iter().cloned().collect::<Vec<_>>().join(" ");
+        log::info!(
+            "glow probe: GL {}.{} (0x{:08x}) exts={} VAO_OES={}",
+            ver.major, ver.minor, gl_version, exts.len(), has_vao
+        );
+        if !has_vao {
+            log::warn!("GL_OES_vertex_array_object absent; VAO slots will stay None");
+        }
+
         log::info!(
             "bridge ready: static_base={} table_rev=0x{:08x} gl=0x{:08x} es={} sock={}",
             gl_api::STATIC_BASE, protocol::table_rev::GL_TABLE_REV,
             gl_version, egl.es_version(), sock.as_raw_fd()
         );
-        Ok(Self { egl, resolver, api, reg, gl_version })
+        Ok(Self { egl, resolver, api, reg, gl, gl_version, extensions })
     }
 
     /// 处理一帧，返回 (应答 opcode, payload)（None 表示无需应答）。
@@ -55,8 +80,8 @@ impl Bridge {
                 Some((OP_CAPS, c.to_bytes().to_vec()))
             }
             OP_QUERY_EXTENSIONS => {
-                let s = query_gl_string(&self.resolver, GL_EXTENSIONS);
-                Some((OP_EXTENSIONS, s.into_bytes()))
+                // 扩展列表来自 glow 启动探测（与 GL_TABLE 同一 loader 解析出的函数）
+                Some((OP_EXTENSIONS, self.extensions.as_bytes().to_vec()))
             }
             OP_REGISTER_EXT => {
                 // 签名族以 payload 前 2 字节为准（帧头 sig 仅作回显）
@@ -188,37 +213,5 @@ pub fn run(sock: BridgeSocket, win: NativeWindowGuard) -> anyhow::Result<()> {
     Ok(())
 }
 
-// ---- GL 字符串查询（用 eglGetProcAddress 解析核心入口，避免链接期版本差异） ----
-
-type GlGetString = unsafe extern "C" fn(u32) -> *const c_char;
-
-fn gl_get_string(r: &gl_api::Resolver) -> Option<GlGetString> {
-    let raw = r.resolve("glGetString")?;
-    Some(unsafe { std::mem::transmute::<gl_api::RawFn, GlGetString>(raw) })
-}
-
-fn query_gl_string(r: &gl_api::Resolver, what: u32) -> String {
-    let Some(f) = gl_get_string(r) else { return String::new(); };
-    unsafe {
-        let p = f(what);
-        if p.is_null() { return String::new(); }
-        std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
-    }
-}
-
-fn query_gl_version(r: &gl_api::Resolver) -> u32 {
-    // 例："OpenGL ES 3.2 ..." → 0x0003_0002
-    let s = query_gl_string(r, GL_VERSION);
-    let mut it = s.split_whitespace();
-    while let Some(w) = it.next() {
-        if w == "ES" {
-            if let Some(v) = it.next() {
-                let mut p = v.split('.');
-                let a = p.next().and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);
-                let b = p.next().and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);
-                return (a << 16) | b;
-            }
-        }
-    }
-    0
-}
+// GL_VERSION / GL_EXTENSIONS 探测已移交给 glow（见 Bridge::new）。
+// 热路径仍只使用 gl_api::call → Vec<Option<RawFn>>，不受 glow 方法调用影响。

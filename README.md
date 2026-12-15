@@ -60,6 +60,14 @@ export TERMUX_SPLIT_APKS_FOR_DEBUG_BUILDS=1
 | P1 | `bridge/BUILD.md`、`bridge/tools/build-rust.sh` | `cargo ndk -p 28` 在 4.x 下报 `unknown package` | 改为 `-P 28` |
 | P1 | `bridge/rust/bridge/src/socket.rs` | `sockaddr` 长度硬编码 `u32`，armv7 上 `socklen_t` 为 `i32`，32 位编译报 `E0308` | 改用 `libc::socklen_t` |
 
+## GL loader 架构（khronos-egl + glow）
+
+EGL 自身函数由 `khronos-egl` 的 `DynamicInstance::<EGL1_5>` 从 `libEGL.so(.1)` 动态加载；config 协商分两轮（ES3 → ES2），不再硬要 DEPTH / ALPHA，找不到 config 时明确报错而非静默失败。
+
+`EglCtx` 持有唯一的 loader（`Arc<DynamicInstance>`）：`Resolver` 用它填 `GL_TABLE`，`glow` 也用同一个 `get_proc_address` 做启动探测——两边看到的函数地址完全一致，`GL_TABLE_REV`（`0x6EE765C3`）校验照旧有效。glow 只负责能力探测与诊断（`gl.version()` → CAPS 帧，`supported_extensions()` → QUERY_EXTENSIONS 帧）；热路径仍走 `gl_api::call` → `Vec<Option<RawFn>>`，解析失败继续 `push(None)` 占位。
+
+`GL_TABLE`、Sig 族、slot 空间、`CALL_EXT` / `OP_BATCH` / `REGISTER_EXT` 均未改动。
+
 ## 验证状态
 
 - ✅ GL 表生成器、40 项跨语言一致性自检

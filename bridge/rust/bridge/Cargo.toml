@@ -11,10 +11,13 @@ crate-type = ["cdylib"]
 [dependencies]
 jni = "0.21"
 libc = "0.2"
-libloading = "0.8"
 anyhow = "1"
 log = "0.4"
 android_logger = "0.14"
+# EGL 自身函数仍从 libEGL.so 动态加载；dynamic feature 提供 load_required()
+khronos-egl = { version = "6", features = ["dynamic"] }
+# 仅用于启动时的能力探测与错误诊断；热路径仍走 Vec<Option<RawFn>>
+glow = "0.18"
 
 [profile.release]
 opt-level = 3

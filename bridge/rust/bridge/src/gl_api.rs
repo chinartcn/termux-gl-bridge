@@ -2,9 +2,10 @@
 //! tools/gen_gl_table.py 解析本文件的 GL_TABLE 生成 C++/C 头与 Rust 常量。
 
 use std::collections::HashMap;
-use std::ffi::{c_char, c_void, CString};
-use libloading::{Library, Symbol};
+use std::ffi::c_void;
+use std::sync::Arc;
 
+use crate::egl::EglLib;
 use crate::protocol::{Args, Reply, Sig, SIG_COUNT};
 
 /// 不透明函数句柄：eglGetProcAddress 返回的是 TLS 跳转桩地址，
@@ -56,22 +57,22 @@ pub const MAX_DYNAMIC: usize = 256;
 
 // ---- 解析器 ---------------------------------------------------------------
 
-type EglGetProcAddress = unsafe extern "C" fn(*const c_char) -> Option<RawFn>;
-
 pub struct Resolver {
-    _egl: Library, // 必须保活：桩地址可能依赖 libEGL 的加载状态
-    get_proc: EglGetProcAddress,
+    /// 与 EglCtx 共享同一个动态 libEGL 实例（Arc 保活 + 统一 loader）。
+    /// glow 与 GL_TABLE 都从这里取函数地址，两边看到的地址完全一致。
+    lib: Arc<EglLib>,
 }
 
 impl Resolver {
     /// 必须在 eglMakeCurrent 之后、GL 渲染线程里构造/使用。
-    /// EGL 自身函数（含 eglGetProcAddress）从 libEGL.so dlsym；
-    /// 只有 GLES 入口走 eglGetProcAddress。
-    pub fn new() -> anyhow::Result<Self> {
-        let egl = unsafe { Library::new("libEGL.so")? };
-        let sym: Symbol<EglGetProcAddress> = unsafe { egl.get(b"eglGetProcAddress\0")? };
-        let get_proc: EglGetProcAddress = *sym; // Symbol<T>: Deref<Target=T>，T 为 Copy 函数指针
-        Ok(Self { _egl: egl, get_proc })
+    /// EGL 自身函数与 GLES 入口都来自同一个 libEGL 实例。
+    pub fn new(lib: Arc<EglLib>) -> Self { Self { lib } }
+
+    /// 原始 get_proc_address（不尝试后缀）；glow 与 GlApi 共用这一入口。
+    pub fn raw(&self, name: &str) -> Option<RawFn> {
+        self.lib.get_proc_address(name).map(|f| unsafe {
+            std::mem::transmute::<extern "system" fn(), RawFn>(f)
+        })
     }
 
     /// 无后缀 → OES → EXT → ARB（gfxstream LOAD_GLES_FUNCTION_POINTER 同款顺序）
@@ -82,10 +83,7 @@ impl Resolver {
             format!("{name}EXT"),
             format!("{name}ARB"),
         ] {
-            let c = CString::new(cand).ok()?;
-            if let Some(f) = unsafe { (self.get_proc)(c.as_ptr()) } {
-                return Some(f);
-            }
+            if let Some(f) = self.raw(&cand) { return Some(f); }
         }
         None
     }
