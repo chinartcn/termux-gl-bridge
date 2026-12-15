@@ -40,11 +40,14 @@ public final class BridgeHost implements SurfaceHolder.Callback {
         v.getHolder().addCallback(host);
         host.surfaceView = v;
 
-        // 叠加到现有视图之上，不破坏 Termux 自己的 TerminalView / ExtraKeysView。
-        // 若只想全屏渲染，改成 activity.setContentView(v) 即可。
+        // 顶部小窗：只占屏幕顶部一小条，下半屏留给 TerminalView 输入。
+        // 默认不渲染（见 Rust present），收到客户端命令后这里才出画面。
+        // 置顶保证 GL 可见；如需全屏渲染改成 activity.setContentView(v)。
+        int glHeightPx = Math.round(220 * activity.getResources().getDisplayMetrics().density);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT);
+                FrameLayout.LayoutParams.MATCH_PARENT, glHeightPx);
+        lp.gravity = android.view.Gravity.TOP;
+        v.setZOrderOnTop(true);
         android.view.ViewGroup root = activity.findViewById(android.R.id.content);
         if (root instanceof FrameLayout) {
             ((FrameLayout) root).addView(v, lp);

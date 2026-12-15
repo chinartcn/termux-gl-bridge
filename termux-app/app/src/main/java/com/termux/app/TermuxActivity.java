@@ -221,6 +221,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         // Attach the GL bridge surface host (no-op if native lib missing).
         mBridgeHost = BridgeHost.attach(this);
+        // Install the bundled tgb client SDK into Termux $PREFIX (async, idempotent).
+        com.termux.bridge.TgbClientInstaller.installAsync(getApplicationContext());
 
         // Load termux shared preferences
         // This will also fail if TermuxConstants.TERMUX_PACKAGE_NAME does not equal applicationId

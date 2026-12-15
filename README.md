@@ -68,6 +68,20 @@ EGL 自身函数由 `khronos-egl` 的 `DynamicInstance::<EGL1_5>` 从 `libEGL.so
 
 `GL_TABLE`、Sig 族、slot 空间、`CALL_EXT` / `OP_BATCH` / `REGISTER_EXT` 均未改动。
 
+## 内置客户端 / 默认不渲染（v1.1.1）
+
+APK 默认**不渲染**（避免黑屏盖住终端）：只有 Termux 内的客户端连上并把命令发过来，顶部 GL 小窗才出画面。SurfaceView 是顶部 220dp 小窗，下半屏终端可正常输入。
+
+客户端 SDK 已交叉编译并内置到 APK，由 `TgbClientInstaller` 在 bootstrap 完成后自动安装到 `$PREFIX`。**装好 APK 进 Termux 直接运行**：
+
+```bash
+export BRIDGE_SOCKET=$PREFIX/tmp/bridge.sock
+example          # 顶部小窗应变成蓝色 (0.15, 0.42, 0.85)
+tgbcall rev     # 看到 table_rev=0x6EE765C3 即链路通
+```
+
+内置内容：`$PREFIX/bin/{example,tgbcall}`、`$PREFIX/lib/libtgb_client.so`、`$PREFIX/include/tgb/*.h`、`$PREFIX/lib/pkgconfig/tgb.pc`，均为对应 ABI、自包含（不依赖 libc++_shared）。可用 `pkg-config --cflags --libs tgb` 编译自己的程序。
+
 ## 验证状态
 
 - ✅ GL 表生成器、40 项跨语言一致性自检

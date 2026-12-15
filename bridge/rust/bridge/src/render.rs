@@ -27,6 +27,8 @@ struct Bridge {
     gl: glow::Context,
     gl_version: u32,
     extensions: String,
+    /// 是否有过客户端命令。默认 false → 不渲染，避免全屏黑屏盖住终端。
+    activated: bool,
 }
 
 impl Bridge {
@@ -64,11 +66,13 @@ impl Bridge {
             gl_api::STATIC_BASE, protocol::table_rev::GL_TABLE_REV,
             gl_version, egl.es_version(), sock.as_raw_fd()
         );
-        Ok(Self { egl, resolver, api, reg, gl, gl_version, extensions })
+        Ok(Self { egl, resolver, api, reg, gl, gl_version, extensions, activated: false })
     }
 
     /// 处理一帧，返回 (应答 opcode, payload)（None 表示无需应答）。
     fn handle(&mut self, h: &FrameHeader, payload: &[u8]) -> Option<(u16, Vec<u8>)> {
+        // 收到任意客户端命令即激活渲染；默认未激活时不呈现，避免黑屏盖住终端。
+        self.activated = true;
         match h.opcode {
             OP_GET_CAPS => {
                 let c = Caps {
@@ -205,8 +209,13 @@ pub fn run(sock: BridgeSocket, win: NativeWindowGuard) -> anyhow::Result<()> {
             clients.retain(|c| !dead.contains(c));
         }
 
-        // ④ 无论有没有客户端都呈现，帧率交给 eglSwapBuffers / vsync
-        bridge.present();
+        // ④ 默认不渲染：只有收到过客户端命令才 present。
+        //    未激活时短睡 30ms，避免 timeout=0 忙等烧 CPU；收到命令后恢复满帧。
+        if bridge.activated {
+            bridge.present();
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
     }
 
     for c in clients { unsafe { libc::close(c) }; }
